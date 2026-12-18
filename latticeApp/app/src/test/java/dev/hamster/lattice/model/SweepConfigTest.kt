@@ -99,6 +99,49 @@ class SweepConfigTest {
         assertEquals(4, nearestDownscaleFactor(4, factors))
     }
 
+    // ---- storage estimate ----
+
+    /** The 13 x 13 x 22 grid that was refused below 109 GB free while writing 17 GB. */
+    private fun largeGrid() = defaultLikeConfig().copy(
+        iso = GeometricAxis(mode = AxisMode.RANGE, start = 100.0, end = 1600.0, count = 13),
+        exposure = GeometricAxis(mode = AxisMode.RANGE, start = 1e6, end = 1e8, count = 13),
+        focus = FocusAxis(mode = AxisMode.LIST, list = (1..22).map { it * 0.4 }, maxDiopters = 10.0),
+        outputFormat = OutputFormat.PNG,
+    )
+
+    private val gb = 1024.0 * 1024 * 1024
+
+    @Test
+    fun estimatedBytes_shrinksWithTheSquareOfDownscale() {
+        val full = largeGrid()
+        assertEquals(3718, full.totalCaptures)
+        assertEquals(108.9, full.estimatedBytes / gb, 0.1)
+        assertEquals(27.2, full.copy(downscale = 2).estimatedBytes / gb, 0.1)
+    }
+
+    @Test
+    fun estimatedBytes_coversMeasuredSessions() {
+        // Real averages per file on an SM-S938U, in MB. Too low an estimate fills the disk mid-sweep.
+        val measured = listOf(
+            Triple(OutputFormat.PNG, 1, 13.4),
+            Triple(OutputFormat.PNG, 2, 4.7),
+            Triple(OutputFormat.JPEG, 1, 6.5),
+            Triple(OutputFormat.JPEG, 2, 1.8),
+        )
+        for ((format, downscale, mb) in measured) {
+            val config = largeGrid().copy(outputFormat = format, downscale = downscale)
+            val perFile = config.estimatedBytes / config.totalCaptures / (1024.0 * 1024)
+            assertTrue("$format ${downscale}x allows $perFile MB", perFile > mb)
+        }
+    }
+
+    @Test
+    fun estimatedBytes_ignoresAveraging() {
+        // Averaging takes more frames but still writes one file per capture.
+        val config = largeGrid()
+        assertEquals(config.estimatedBytes, config.copy(framesToAverage = 8).estimatedBytes)
+    }
+
     // ---- shutter unit round-trip ----
 
     @Test

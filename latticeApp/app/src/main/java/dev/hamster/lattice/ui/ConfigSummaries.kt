@@ -4,9 +4,9 @@ import android.os.Environment
 import android.os.StatFs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import dev.hamster.lattice.model.OutputFormat
 import dev.hamster.lattice.model.SweepConfig
 import dev.hamster.lattice.model.WhiteBalanceMode
+import dev.hamster.lattice.model.estimatedSeconds
 import kotlin.math.roundToInt
 
 /**
@@ -119,22 +119,20 @@ fun diopterLabel(d: Double): String {
     return "$diopters D ($distance)"
 }
 
-/** Rough wall-clock estimate for a whole sweep: exposure plus fixed per-frame overhead. */
+/** "45 s", "36 min", "2 h 23 min" — no finer than [SweepConfig.estimatedSeconds] can justify. */
 fun estimatedDuration(config: SweepConfig): String {
-    val perFrameSec = (config.exposureValuesNs.average().takeIf { !it.isNaN() } ?: 0.0) / 1e9
-    val s = (config.totalFrames * (perFrameSec + 0.15)).roundToInt().coerceAtLeast(0)
-    val m = s / 60
-    val rem = s % 60
-    return if (m > 0) "$m min $rem s" else "$rem s"
+    val seconds = config.estimatedSeconds
+    val minutes = (seconds / 60).roundToInt()
+    return when {
+        seconds < 59.5 -> "${seconds.roundToInt()} s"
+        minutes < 60 -> "$minutes min"
+        else -> "${minutes / 60} h ${minutes % 60} min"
+    }
 }
 
-/** Rough on-disk size of a whole sweep, in MB, at the configured format. */
-fun estimatedSweepMb(config: SweepConfig): Long {
-    val perFrameMb = if (config.outputFormat == OutputFormat.PNG) 30L else 5L
-    // Downscaling by f shrinks the pixel count by f^2, and file size roughly with it.
-    val scaled = perFrameMb.toDouble() / (config.downscale.toDouble() * config.downscale)
-    return (config.totalCaptures * scaled).toLong().coerceAtLeast(1L)
-}
+/** Space to allow for a whole sweep, in MB; see [SweepConfig.estimatedBytes]. */
+fun estimatedSweepMb(config: SweepConfig): Long =
+    (config.estimatedBytes / (1024 * 1024)).coerceAtLeast(1L)
 
 /** Free space on the volume the sweeps are written to, read once per composition. */
 @Composable

@@ -23,10 +23,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 
 /**
  * One editable sweep attribute. Each is a tab on the preview screen with its own popup.
@@ -183,11 +185,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = state.copy(warning = "Configuration produces zero captures.")
             return
         }
-        if (!storage.hasEnoughSpace(config.totalCaptures, config.outputFormat)) {
+        if (!storage.hasEnoughSpace(config)) {
             _uiState.value = UiState.Error(
                 "Not enough free space for ${config.totalCaptures} ${config.outputFormat.label} captures " +
-                    "(~${storage.estimatedBytesNeeded(config.totalCaptures, config.outputFormat) / (1024 * 1024)} MB). " +
-                    "Free up space or switch format.",
+                    "(~${estimatedSweepMb(config)} MB). " +
+                    "Free up space, raise Scale or switch format.",
             )
             return
         }
@@ -195,16 +197,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sessionDir = storage.createSessionDir()
         sweepJob = viewModelScope.launch {
             _uiState.value = UiState.Capturing(0, config.totalCaptures, config.isoValues.first(), config.exposureValuesNs.first(), config.focusValues.first(), sessionDir.name)
-            // Accumulated from onCaptureWritten as captures land, independent of the source list
-            // controller.runSweep() would otherwise only return on normal completion — this way a
-            // manifest/CSV documenting what *did* get captured survives a cancellation (e.g. the
-            // app backgrounded mid-sweep) or a mid-sweep error, not just a full run.
-            val records = mutableListOf<CaptureRecord>()
+            // Accumulated from onCaptureWritten as captures land, so a manifest/CSV documenting
+            // what *did* get captured survives a cancellation (e.g. the app backgrounded
+            // mid-sweep) or a mid-sweep error, not just a full run. Saves finish on several
+            // threads and out of order, hence synchronized here and sorted before writing;
+            // runSweep only returns or throws once the last of them is done.
+            val records = Collections.synchronizedList(mutableListOf<CaptureRecord>())
             var cancelled = false
 
             fun writeManifestForWhateverWasCaptured() {
                 if (records.isNotEmpty()) {
-                    storage.writeManifest(sessionDir, state.caps, config, records, appVersionName())
+                    storage.writeManifest(sessionDir, state.caps, config, records.sortedBy { it.index }, appVersionName())
                     storage.scanSessionDir(getApplication(), sessionDir)
                 }
             }
@@ -213,14 +216,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 controller.runSweep(
                     config = config,
                     onProgress = { progress ->
-                        _uiState.value = UiState.Capturing(
-                            progress.done,
-                            progress.total,
-                            progress.currentIso,
-                            progress.currentExposureNs,
-                            progress.currentFocus,
-                            sessionDir.name,
-                        )
+                        // The last saves can land after the surface has gone and the state moved
+                        // on, and must not bring the capturing overlay back.
+                        _uiState.update { current ->
+                            if (current !is UiState.Capturing) current else UiState.Capturing(
+                                progress.done,
+                                progress.total,
+                                progress.currentIso,
+                                progress.currentExposureNs,
+                                progress.currentFocus,
+                                sessionDir.name,
+                            )
+                        }
                     },
                     onCaptureWritten = { record, bytes ->
                         storage.writeJpeg(sessionDir, record, bytes)
@@ -241,9 +248,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 writeManifestForWhateverWasCaptured()
                 _uiState.value = UiState.Error(e.message ?: "Sweep failed")
+            } catch (e: OutOfMemoryError) {
+                writeManifestForWhateverWasCaptured()
+                _uiState.value = UiState.Error("Ran out of memory while saving frames")
             } finally {
                 if (cancelled) {
-                    _uiState.value = UiState.Preview(config, state.caps)
+                    _uiState.update { if (it is UiState.Capturing) UiState.Preview(config, state.caps) else it }
                 }
             }
         }

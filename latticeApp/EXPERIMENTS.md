@@ -403,6 +403,10 @@ relative tolerance:
 tolerance = max(exposure / 200, 1000 ns)
 ```
 
+**ISO is quantised as well.** The rig in §1 reported it exactly, but an SM-S938U rounds down by up
+to 0.8 % (1600 → 1592, 126 → 125), so exact equality failed on every value except ISO 100: 3432 of
+3718 frames, each costing eight extra warm-up frames. ISO now gets a 1 % tolerance.
+
 Focus is checked to within 0.01 D — comfortably above the 0.0041 D actuator grid, so grid snapping
 never trips it, while still catching a lens that has not arrived. `LENS_STATE` must read
 `STATIONARY` where reported. Colour gains, when commanded, are checked to 0.01 on red and blue.

@@ -187,7 +187,8 @@ first, so the lens moves as little as possible.
 
 **Cancelling is safe.** Stop a sweep part-way and the manifest and CSV are still written, covering
 everything that was captured up to that point. A partial session is a valid dataset, not a
-corrupted one. The same holds if the sweep fails.
+corrupted one. The same holds if the sweep fails. Frames are saved in the background, so Cancel can
+take a few seconds while the last ones finish.
 
 **When the sweep finishes** you get two buttons. **Done** returns to the preview. **Zip** packs the
 whole session — frames, manifest and CSV — into a single `<session>.zip` beside it and removes the
@@ -286,8 +287,12 @@ preview settle on your scene first.
 with a fingerprint of the sensor's ranges, so it will not be restored onto different hardware where
 the values would be meaningless.
 
-**Estimates are approximations.** The frames and duration in the pill assume ~5 MB per JPEG and
-~30 MB per PNG, divided by the square of the scale factor. Real sizes vary with scene content.
+**Estimates are approximations.** The size shown under Format, which is also what Lattice checks
+against free space before it starts, allows 10 MB per JPEG and 30 MB per PNG, divided by the square
+of the scale factor. That is deliberately more than most scenes need, so a sweep usually ends up
+smaller. The duration comes from sweeps timed on a Galaxy S25 Ultra and was within 20 % of each of
+them; other phones will differ. At 1× and 2×, PNG compression takes most of the time, so a larger
+Scale or JPEG is the quickest way to shorten a sweep.
 
 **Sessions are never overwritten.** Each is named by the second it started.
 

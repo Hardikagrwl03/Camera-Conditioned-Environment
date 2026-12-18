@@ -212,8 +212,14 @@ for focus:                 # outermost: lens travel is the slowest transition
       for shutter:         # innermost: fastest to change
         settle(n frames)   # discarded warm-up, targets the preview surface only
         capture(m frames)  # targets the ImageReader only
-        average → downscale → encode → write
+        hand off           # average → downscale → encode → write, in the background
 ```
+
+Captures stay strictly sequential, but the camera does not wait for a frame to be saved: up to
+`concurrentSaves()` frames are converted, encoded and written at once, and the loop pauses when that
+limit is reached. Memory sets the limit, so full-resolution output and averaging get fewer. Frames
+can therefore finish out of order; the manifest lists only frames already on disk, sorted by index.
+On cancel or error the saves in progress finish first, then the manifest is written.
 
 `settle()` re-reads the result metadata and confirms the sensor actually applied the request before
 the kept frame; the outcome becomes the `settled` flag in the manifest.
@@ -257,9 +263,11 @@ exactly as it was — see §2 of [WHITE_BALANCE_PLAN.md](plans/WHITE_BALANCE_PLA
 at 2 000 K, ~10⁹ at 1 700 K), so everything below ~2 850 K clamped to the same value. The
 Helland/Bartlett fit stays bounded at 12.8× and strictly monotonic.
 
-**Exposure settling uses a relative tolerance.** Sensors quantize exposure to a line-time step, so
-exact equality reported 12 of 90 frames as unsettled. Tolerance is `exposure/200` with an absolute
-floor.
+**Exposure and ISO settling use relative tolerances.** Sensors quantize exposure to a line-time
+step, so exact equality reported 12 of 90 frames as unsettled. Tolerance is `exposure/200` with an
+absolute floor. ISO is quantized too: an SM-S938U reports 1592 for 1600, and exact equality marked
+92 % of its frames unsettled and discarded eight extra frames on each. Tolerance is 1 %. Sessions
+captured before this fix carry those false `settled: false` flags.
 
 **Downscale factors are derived from the frame size**, not hard-coded: only factors dividing both
 dimensions exactly are offered, so a downscale never crops sensor rows.
@@ -276,7 +284,7 @@ constant line count.
 
 ## Testing
 
-45 JVM unit tests, no instrumentation required:
+54 JVM unit tests, no instrumentation required:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -284,7 +292,9 @@ constant line count.
 
 | Suite | Covers |
 |---|---|
-| `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures` |
+| `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures`, storage estimate |
+| `SettleToleranceTest` | ISO rounding measured on device is accepted; the previous sweep value is not |
+| `SweepDurationTest` | The time estimate stays within 20 % of sweeps timed on an SM-S938U |
 | `WhiteBalanceTest` | Mired conversion, uniform-in-mired spacing, gain monotonicity and bounds, the AUTO single-null invariant |
 
 **Tests must stay free of Android types.** `android.util.Range` and friends stub out to a throwing

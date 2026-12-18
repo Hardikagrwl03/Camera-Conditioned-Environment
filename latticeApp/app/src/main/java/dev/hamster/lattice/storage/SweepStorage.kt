@@ -5,7 +5,6 @@ import android.media.MediaScannerConnection
 import android.os.Environment
 import android.os.StatFs
 import dev.hamster.lattice.camera.CameraCapabilities
-import dev.hamster.lattice.model.OutputFormat
 import dev.hamster.lattice.model.SweepConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,9 +19,6 @@ import java.util.zip.ZipOutputStream
 import kotlin.math.roundToInt
 
 private const val SWEEP_ROOT_DIR_NAME = "Lattice"
-private const val JPEG_BYTES_PER_CAPTURE = 5L * 1024 * 1024
-// A 12 MP lossless PNG runs several times the size of the equivalent JPEG.
-private const val PNG_BYTES_PER_CAPTURE = 30L * 1024 * 1024
 
 class SweepStorage {
 
@@ -41,7 +37,13 @@ class SweepStorage {
 
     fun writeJpeg(sessionDir: File, record: CaptureRecord, bytes: ByteArray) {
         val file = File(sessionDir, filenameFor(record))
-        file.outputStream().use { it.write(bytes) }
+        try {
+            file.outputStream().use { it.write(bytes) }
+        } catch (e: Exception) {
+            // Out of space, usually. The manifest will not list this frame, so leave no stub of it.
+            file.delete()
+            throw e
+        }
     }
 
     fun availableBytes(): Long {
@@ -53,13 +55,7 @@ class SweepStorage {
         }
     }
 
-    fun estimatedBytesNeeded(totalCaptures: Int, format: OutputFormat): Long {
-        val per = if (format == OutputFormat.PNG) PNG_BYTES_PER_CAPTURE else JPEG_BYTES_PER_CAPTURE
-        return totalCaptures * per
-    }
-
-    fun hasEnoughSpace(totalCaptures: Int, format: OutputFormat): Boolean =
-        availableBytes() > estimatedBytesNeeded(totalCaptures, format)
+    fun hasEnoughSpace(config: SweepConfig): Boolean = availableBytes() > config.estimatedBytes
 
     fun writeManifest(
         sessionDir: File,
