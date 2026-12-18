@@ -290,7 +290,9 @@ the values would be meaningless.
 **Estimates are approximations.** The size shown under Format, which is also what Lattice checks
 against free space before it starts, allows 10 MB per JPEG and 30 MB per PNG, divided by the square
 of the scale factor. That is deliberately more than most scenes need, so a sweep usually ends up
-smaller.
+smaller. The duration comes from sweeps timed on a Galaxy S25 Ultra and was within 20 % of each of
+them; other phones will differ. At 1× and 2×, PNG compression takes most of the time, so a larger
+Scale or JPEG is the quickest way to shorten a sweep.
 
 **Sessions are never overwritten.** Each is named by the second it started.
 

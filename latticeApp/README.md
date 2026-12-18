@@ -284,7 +284,7 @@ constant line count.
 
 ## Testing
 
-51 JVM unit tests, no instrumentation required:
+54 JVM unit tests, no instrumentation required:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -294,6 +294,7 @@ constant line count.
 |---|---|
 | `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures`, storage estimate |
 | `SettleToleranceTest` | ISO rounding measured on device is accepted; the previous sweep value is not |
+| `SweepDurationTest` | The time estimate stays within 20 % of sweeps timed on an SM-S938U |
 | `WhiteBalanceTest` | Mired conversion, uniform-in-mired spacing, gain monotonicity and bounds, the AUTO single-null invariant |
 
 **Tests must stay free of Android types.** `android.util.Range` and friends stub out to a throwing

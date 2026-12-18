@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import dev.hamster.lattice.model.SweepConfig
 import dev.hamster.lattice.model.WhiteBalanceMode
+import dev.hamster.lattice.model.estimatedSeconds
 import kotlin.math.roundToInt
 
 /**
@@ -118,13 +119,15 @@ fun diopterLabel(d: Double): String {
     return "$diopters D ($distance)"
 }
 
-/** Rough wall-clock estimate for a whole sweep: exposure plus fixed per-frame overhead. */
+/** "45 s", "36 min", "2 h 23 min" — no finer than [SweepConfig.estimatedSeconds] can justify. */
 fun estimatedDuration(config: SweepConfig): String {
-    val perFrameSec = (config.exposureValuesNs.average().takeIf { !it.isNaN() } ?: 0.0) / 1e9
-    val s = (config.totalFrames * (perFrameSec + 0.15)).roundToInt().coerceAtLeast(0)
-    val m = s / 60
-    val rem = s % 60
-    return if (m > 0) "$m min $rem s" else "$rem s"
+    val seconds = config.estimatedSeconds
+    val minutes = (seconds / 60).roundToInt()
+    return when {
+        seconds < 59.5 -> "${seconds.roundToInt()} s"
+        minutes < 60 -> "$minutes min"
+        else -> "${minutes / 60} h ${minutes % 60} min"
+    }
 }
 
 /** Space to allow for a whole sweep, in MB; see [SweepConfig.estimatedBytes]. */
