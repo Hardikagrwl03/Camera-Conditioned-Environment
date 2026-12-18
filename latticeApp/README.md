@@ -212,8 +212,14 @@ for focus:                 # outermost: lens travel is the slowest transition
       for shutter:         # innermost: fastest to change
         settle(n frames)   # discarded warm-up, targets the preview surface only
         capture(m frames)  # targets the ImageReader only
-        average → downscale → encode → write
+        hand off           # average → downscale → encode → write, in the background
 ```
+
+Captures stay strictly sequential, but the camera does not wait for a frame to be saved: up to
+`concurrentSaves()` frames are converted, encoded and written at once, and the loop pauses when that
+limit is reached. Memory sets the limit, so full-resolution output and averaging get fewer. Frames
+can therefore finish out of order; the manifest lists only frames already on disk, sorted by index.
+On cancel or error the saves in progress finish first, then the manifest is written.
 
 `settle()` re-reads the result metadata and confirms the sensor actually applied the request before
 the kept frame; the outcome becomes the `settled` flag in the manifest.

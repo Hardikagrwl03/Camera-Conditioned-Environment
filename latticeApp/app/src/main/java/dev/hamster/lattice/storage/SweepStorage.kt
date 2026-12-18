@@ -41,7 +41,13 @@ class SweepStorage {
 
     fun writeJpeg(sessionDir: File, record: CaptureRecord, bytes: ByteArray) {
         val file = File(sessionDir, filenameFor(record))
-        file.outputStream().use { it.write(bytes) }
+        try {
+            file.outputStream().use { it.write(bytes) }
+        } catch (e: Exception) {
+            // Out of space, usually. The manifest will not list this frame, so leave no stub of it.
+            file.delete()
+            throw e
+        }
     }
 
     fun availableBytes(): Long {

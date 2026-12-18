@@ -3,7 +3,44 @@ package dev.hamster.lattice.camera
 import android.media.Image
 
 /**
- * Converts a YUV_420_888 [Image] to ARGB_8888 pixels.
+ * A YUV_420_888 frame copied out of its [Image], so the camera buffer can be returned straight away
+ * and the slow conversion done later on another thread.
+ */
+class YuvFrame(
+    val width: Int,
+    val height: Int,
+    val yBytes: ByteArray,
+    val uBytes: ByteArray,
+    val vBytes: ByteArray,
+    val yRowStride: Int,
+    val yPixelStride: Int,
+    val uRowStride: Int,
+    val uPixelStride: Int,
+    val vRowStride: Int,
+    val vPixelStride: Int,
+)
+
+fun copyYuv(image: Image): YuvFrame {
+    val (y, u, v) = image.planes
+    return YuvFrame(
+        width = image.width,
+        height = image.height,
+        yBytes = ByteArray(y.buffer.remaining()).also { y.buffer.get(it) },
+        uBytes = ByteArray(u.buffer.remaining()).also { u.buffer.get(it) },
+        vBytes = ByteArray(v.buffer.remaining()).also { v.buffer.get(it) },
+        yRowStride = y.rowStride,
+        yPixelStride = y.pixelStride,
+        uRowStride = u.rowStride,
+        uPixelStride = u.pixelStride,
+        vRowStride = v.rowStride,
+        vPixelStride = v.pixelStride,
+    )
+}
+
+fun yuv420ToArgb(image: Image): IntArray = yuv420ToArgb(copyYuv(image))
+
+/**
+ * Converts a YUV_420_888 frame to ARGB_8888 pixels.
  *
  * PNG output captures uncompressed YUV rather than JPEG precisely so the saved file carries no DCT
  * compression artifacts; re-wrapping a camera JPEG as PNG would keep the artifacts and only grow
@@ -12,25 +49,21 @@ import android.media.Image
  * Uses the standard integer BT.601 limited-range coefficients, and copies each plane into a
  * ByteArray first because per-pixel reads straight from a direct ByteBuffer are markedly slower.
  */
-fun yuv420ToArgb(image: Image): IntArray {
-    val width = image.width
-    val height = image.height
+fun yuv420ToArgb(frame: YuvFrame): IntArray {
+    val width = frame.width
+    val height = frame.height
     val out = IntArray(width * height)
 
-    val yPlane = image.planes[0]
-    val uPlane = image.planes[1]
-    val vPlane = image.planes[2]
+    val yBytes = frame.yBytes
+    val uBytes = frame.uBytes
+    val vBytes = frame.vBytes
 
-    val yBytes = ByteArray(yPlane.buffer.remaining()).also { yPlane.buffer.get(it) }
-    val uBytes = ByteArray(uPlane.buffer.remaining()).also { uPlane.buffer.get(it) }
-    val vBytes = ByteArray(vPlane.buffer.remaining()).also { vPlane.buffer.get(it) }
-
-    val yRowStride = yPlane.rowStride
-    val yPixelStride = yPlane.pixelStride
-    val uRowStride = uPlane.rowStride
-    val uPixelStride = uPlane.pixelStride
-    val vRowStride = vPlane.rowStride
-    val vPixelStride = vPlane.pixelStride
+    val yRowStride = frame.yRowStride
+    val yPixelStride = frame.yPixelStride
+    val uRowStride = frame.uRowStride
+    val uPixelStride = frame.uPixelStride
+    val vRowStride = frame.vRowStride
+    val vPixelStride = frame.vPixelStride
 
     var index = 0
     for (row in 0 until height) {

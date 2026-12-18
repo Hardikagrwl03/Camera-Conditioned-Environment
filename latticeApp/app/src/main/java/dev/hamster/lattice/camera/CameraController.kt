@@ -22,10 +22,18 @@ import android.view.Surface
 import dev.hamster.lattice.model.OutputFormat
 import dev.hamster.lattice.model.SweepConfig
 import dev.hamster.lattice.storage.CaptureRecord
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -41,10 +49,27 @@ data class SweepProgress(
     val unsettledCount: Int,
 )
 
-/** One frame off the camera: either an encoded JPEG, or decoded pixels from an uncompressed capture. */
+/** One frame off the camera: either an encoded JPEG, or an uncompressed capture not yet converted. */
 sealed interface CapturedFrame {
-    class Jpeg(val bytes: ByteArray) : CapturedFrame
-    class Pixels(val pixels: IntArray, val width: Int, val height: Int) : CapturedFrame
+    /** Sensor timestamp, equal to SENSOR_TIMESTAMP in the capture result this frame belongs to. */
+    val timestampNs: Long
+
+    class Jpeg(val bytes: ByteArray, override val timestampNs: Long) : CapturedFrame
+    class Yuv(val yuv: YuvFrame, override val timestampNs: Long) : CapturedFrame
+}
+
+/**
+ * How many captures may be converted, encoded and written at once while the camera carries on.
+ *
+ * Measured on an SM-S938U (4080 x 3060 frames, 512 MB large heap). At 2x scale, 2 / 3 / 4 / 5 saves
+ * took about 0.66 / 0.63 / 0.50 / 0.48 s per capture, so a fifth buys nothing; four peaked at
+ * 324 MB. At full resolution a third save was faster but reached 397 MB, too close to the limit.
+ * Averaging already holds 150 MB of accumulators and peaked at 356 MB with a single save.
+ */
+fun concurrentSaves(downscale: Int, framesToAverage: Int): Int = when {
+    framesToAverage > 1 -> 1
+    downscale <= 1 -> 2
+    else -> 4
 }
 
 class CameraOpenException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -69,10 +94,9 @@ class CameraController(private val cameraManager: CameraManager) {
     private var stillReader: ImageReader? = null
     private var readerFormat: Int = ImageFormat.JPEG
     private var previewSurface: Surface? = null
-    private var averager: FrameAverager? = null
 
-    @Volatile
-    private var pendingImage: kotlinx.coroutines.CompletableDeferred<CapturedFrame>? = null
+    /** Frames from the still reader, waiting for [captureFrame] to pair them with their result. */
+    private val stillFrames = Channel<CapturedFrame>(Channel.UNLIMITED)
 
     suspend fun open(cameraId: String): CameraCapabilities {
         val resolvedCaps = CameraCapabilitiesReader.read(cameraManager, cameraId)
@@ -156,14 +180,11 @@ class CameraController(private val cameraManager: CameraManager) {
                 val buffer = image.planes[0].buffer
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
-                CapturedFrame.Jpeg(bytes)
+                CapturedFrame.Jpeg(bytes, image.timestamp)
             } else {
-                CapturedFrame.Pixels(yuv420ToArgb(image), image.width, image.height)
+                CapturedFrame.Yuv(copyYuv(image), image.timestamp)
             }
-            val deferred = pendingImage
-            if (deferred != null && !deferred.isCompleted) {
-                deferred.complete(frame)
-            }
+            stillFrames.trySend(frame)
         } finally {
             image.close()
         }
@@ -323,12 +344,19 @@ class CameraController(private val cameraManager: CameraManager) {
     }
 
     private suspend fun captureFrame(request: CaptureRequest): Pair<TotalCaptureResult, CapturedFrame> {
-        val deferred = CompletableDeferred<CapturedFrame>()
-        pendingImage = deferred
         val result = captureOne(request)
-        val frame = deferred.await()
-        pendingImage = null
-        return result to frame
+        val expected = result.get(CaptureResult.SENSOR_TIMESTAMP)
+        while (true) {
+            val frame = stillFrames.receive()
+            if (expected == null || frame.timestampNs == expected) return result to frame
+            // An older frame was left behind by a capture that got cancelled; a newer one would
+            // mean this capture's own image is missing, and waiting for it would never end.
+            check(frame.timestampNs < expected) { "Image does not belong to the capture that was requested" }
+        }
+    }
+
+    private fun discardStillFrames() {
+        while (stillFrames.tryReceive().isSuccess) Unit
     }
 
     private fun checkSettled(
@@ -389,28 +417,36 @@ class CameraController(private val cameraManager: CameraManager) {
 
     /**
      * Runs the full ISO x exposure x focus sweep. [onCaptureWritten] is invoked once per output
-     * image (after n-frame averaging) with the record and the encoded JPEG bytes to persist.
+     * image (after n-frame averaging) with the record and the encoded bytes to persist.
+     *
+     * Frames are captured strictly one at a time and in order, but converted, encoded and written
+     * in the background so the camera does not sit idle meanwhile; see [concurrentSaves]. So
+     * [onCaptureWritten] runs on background threads, possibly several at once and out of index
+     * order. [onProgress] is never called concurrently, and counts captures already written.
+     *
+     * Every save that has started finishes before this returns or throws, cancellation included.
      * Restores the automatic preview stream when finished, cancelled, or on error.
      */
     suspend fun runSweep(
         config: SweepConfig,
         onProgress: suspend (SweepProgress) -> Unit,
         onCaptureWritten: suspend (CaptureRecord, ByteArray) -> Unit,
-    ): List<CaptureRecord> {
+    ) {
         val c = caps ?: error("Capabilities not loaded")
         // Switching output format rebuilds the session, so do it before grabbing references.
         ensureOutputFormat(config.outputFormat)
         val reader = stillReader ?: error("Still reader not initialized")
         val s = session ?: error("No active session")
 
-        val records = mutableListOf<CaptureRecord>()
         var unsettledCount = 0
+        var saved = 0
+        val progressLock = Mutex()
+        val saveSlots = Semaphore(concurrentSaves(config.downscale, config.framesToAverage))
         val total = config.totalCaptures
 
         val frameSize = if (config.outputFormat == OutputFormat.JPEG) c.largestJpegSize else c.largestYuvSize
-        if (config.framesToAverage > 1) {
-            averager = FrameAverager(frameSize.width, frameSize.height)
-        }
+        val (outputWidth, outputHeight) = downscaledSize(frameSize.width, frameSize.height, config.downscale)
+        val avg = if (config.framesToAverage > 1) FrameAverager(frameSize.width, frameSize.height) else null
 
         try {
             s.stopRepeating()
@@ -419,85 +455,105 @@ class CameraController(private val cameraManager: CameraManager) {
             } catch (e: CameraAccessException) {
                 Log.w(TAG, "abortCaptures failed", e)
             }
+            discardStillFrames()
 
             var index = 0
             // Focus stays outermost: moving the lens is the slowest transition. Colour gains
             // apply within a frame or two, so white balance sits above the two electronic axes
             // but below the mechanical one.
-            for (focus in config.focusValues) {
-                for (kelvin in config.whiteBalanceValues) {
-                    for (iso in config.isoValues) {
-                        for (exposureNs in config.exposureValuesNs) {
-                            currentCoroutineContext().ensureActive()
+            coroutineScope {
+                for (focus in config.focusValues) {
+                    for (kelvin in config.whiteBalanceValues) {
+                        for (iso in config.isoValues) {
+                            for (exposureNs in config.exposureValuesNs) {
+                                currentCoroutineContext().ensureActive()
 
-                            val settled = settle(iso, exposureNs, focus, kelvin, config.settleFrames)
-                            if (!settled) unsettledCount++
+                                val settled = settle(iso, exposureNs, focus, kelvin, config.settleFrames)
+                                if (!settled) unsettledCount++
 
-                            val avg = averager
-                            avg?.reset()
-                            var firstResult: TotalCaptureResult? = null
-                            var singleFrame: CapturedFrame? = null
-                            var lastManual: ManualCapture? = null
+                                avg?.reset()
+                                var firstResult: TotalCaptureResult? = null
+                                var singleFrame: CapturedFrame? = null
+                                var lastManual: ManualCapture? = null
 
-                            for (frame in 0 until config.framesToAverage) {
-                                val manual = buildManualRequest(
-                                    listOf(reader.surface), iso, exposureNs, focus, kelvin, forStillCapture = true,
+                                for (frame in 0 until config.framesToAverage) {
+                                    val manual = buildManualRequest(
+                                        listOf(reader.surface), iso, exposureNs, focus, kelvin, forStillCapture = true,
+                                    )
+                                    lastManual = manual
+                                    val (result, captured) = captureFrame(manual.request)
+                                    if (firstResult == null) firstResult = result
+                                    if (avg != null) {
+                                        withContext(Dispatchers.Default) { avg.add(framePixels(captured).pixels) }
+                                    } else {
+                                        singleFrame = captured
+                                    }
+                                }
+
+                                val manual = lastManual!!
+                                val result = firstResult!!
+                                val record = CaptureRecord(
+                                    index = index,
+                                    requestedIso = iso,
+                                    actualIso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                                    requestedExposureNs = exposureNs,
+                                    actualExposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                                    requestedFocusDiopters = focus,
+                                    actualFocusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                                    framesAveraged = config.framesToAverage,
+                                    extension = config.outputFormat.extension,
+                                    downscale = config.downscale,
+                                    outputWidth = outputWidth,
+                                    outputHeight = outputHeight,
+                                    settled = settled,
+                                    timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: System.nanoTime(),
+                                    requestedKelvin = manual.kelvin,
+                                    // The gains that actually reached the sensor. Analysis should use
+                                    // these rather than the requested kelvin, which is only a nominal
+                                    // label on the gain family (see WhiteBalance.kt).
+                                    actualColorGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+                                        ?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) },
+                                    awbState = result.get(CaptureResult.CONTROL_AWB_STATE),
                                 )
-                                lastManual = manual
-                                val (result, captured) = captureFrame(manual.request)
-                                if (firstResult == null) firstResult = result
-                                if (avg != null) {
-                                    avg.add(pixelsOf(captured))
-                                } else {
-                                    singleFrame = captured
+                                index++
+                                val unsettledSoFar = unsettledCount
+                                val frameToSave = singleFrame
+
+                                // Waits here, holding just this one frame, when saving falls behind.
+                                saveSlots.acquire()
+                                // Read out before the next configuration resets the accumulator.
+                                val averaged = avg?.let { withContext(Dispatchers.Default) { it.averagedPixels() } }
+                                launch(Dispatchers.Default) {
+                                    // A frame already captured is worth keeping even if the sweep is
+                                    // cancelled meanwhile, and a half-written file never is.
+                                    withContext(NonCancellable) {
+                                        try {
+                                            val bytes = encodeOutput(
+                                                averaged = averaged,
+                                                singleFrame = frameToSave,
+                                                fullSize = frameSize,
+                                                format = config.outputFormat,
+                                                downscale = config.downscale,
+                                            )
+                                            onCaptureWritten(record, bytes)
+                                        } finally {
+                                            saveSlots.release()
+                                        }
+                                        progressLock.withLock {
+                                            saved++
+                                            onProgress(SweepProgress(saved, total, manual.clampedIso, manual.clampedExposureNs, manual.clampedFocus, unsettledSoFar))
+                                        }
+                                    }
                                 }
                             }
-
-                            val outputBytes = encodeOutput(
-                                avg = avg,
-                                singleFrame = singleFrame,
-                                fullSize = frameSize,
-                                format = config.outputFormat,
-                                downscale = config.downscale,
-                            )
-                            val manual = lastManual!!
-                            val result = firstResult!!
-                            val record = CaptureRecord(
-                                index = index,
-                                requestedIso = iso,
-                                actualIso = result.get(CaptureResult.SENSOR_SENSITIVITY),
-                                requestedExposureNs = exposureNs,
-                                actualExposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                                requestedFocusDiopters = focus,
-                                actualFocusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
-                                framesAveraged = config.framesToAverage,
-                                extension = config.outputFormat.extension,
-                                downscale = config.downscale,
-                                outputWidth = downscaledSize(frameSize.width, frameSize.height, config.downscale).first,
-                                outputHeight = downscaledSize(frameSize.width, frameSize.height, config.downscale).second,
-                                settled = settled,
-                                timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: System.nanoTime(),
-                                requestedKelvin = manual.kelvin,
-                                // The gains that actually reached the sensor. Analysis should use
-                                // these rather than the requested kelvin, which is only a nominal
-                                // label on the gain family (see WhiteBalance.kt).
-                                actualColorGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
-                                    ?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) },
-                                awbState = result.get(CaptureResult.CONTROL_AWB_STATE),
-                            )
-                            onCaptureWritten(record, outputBytes)
-                            records += record
-                            index++
-                            onProgress(SweepProgress(index, total, manual.clampedIso, manual.clampedExposureNs, manual.clampedFocus, unsettledCount))
                         }
                     }
                 }
             }
         } finally {
-            averager = null
+            discardStillFrames()
             startAutoPreviewRepeating()
         }
-        return records
     }
 
     fun stopSessionForTeardown() {
@@ -525,26 +581,26 @@ class CameraController(private val cameraManager: CameraManager) {
         device = null
         caps = null
         previewSurface = null
-        pendingImage = null
     }
 
     /**
-     * Produces the bytes written to disk: average if asked, downscale if asked, then encode.
+     * Produces the bytes written to disk: downscale if asked, then encode. [averaged] replaces
+     * [singleFrame] when several frames were averaged.
      *
      * The one path that avoids decoding entirely is a single JPEG frame destined for a JPEG file
      * at full resolution — re-encoding that would only add a generation of compression loss.
      * Downscaling necessarily gives that up, since the pixels have to be touched.
      */
     private fun encodeOutput(
-        avg: FrameAverager?,
+        averaged: IntArray?,
         singleFrame: CapturedFrame?,
         fullSize: android.util.Size,
         format: OutputFormat,
         downscale: Int,
     ): ByteArray {
-        if (avg != null) {
-            val averaged = boxDownscale(avg.averagedPixels(), fullSize.width, fullSize.height, downscale)
-            return encodePixels(averaged.pixels, averaged.width, averaged.height, format)
+        if (averaged != null) {
+            val scaled = boxDownscale(averaged, fullSize.width, fullSize.height, downscale)
+            return encodePixels(scaled.pixels, scaled.width, scaled.height, format)
         }
         val frame = singleFrame!!
         if (downscale <= 1) return encodeSingle(frame, format)
@@ -555,7 +611,7 @@ class CameraController(private val cameraManager: CameraManager) {
 
     /** A captured frame as pixels, decoding a JPEG only when that is the form it arrived in. */
     private fun framePixels(frame: CapturedFrame): PixelFrame = when (frame) {
-        is CapturedFrame.Pixels -> PixelFrame(frame.pixels, frame.width, frame.height)
+        is CapturedFrame.Yuv -> PixelFrame(yuv420ToArgb(frame.yuv), frame.yuv.width, frame.yuv.height)
         is CapturedFrame.Jpeg -> {
             val bmp = android.graphics.BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)
                 ?: error("Failed to decode captured JPEG")
@@ -569,41 +625,14 @@ class CameraController(private val cameraManager: CameraManager) {
         }
     }
 
-    /** Decodes to ARGB pixels only when needed — averaging always works in pixel space. */
-    private fun pixelsOf(frame: CapturedFrame): IntArray = when (frame) {
-        is CapturedFrame.Pixels -> frame.pixels
-        is CapturedFrame.Jpeg -> {
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)
-                ?: error("Failed to decode captured JPEG for averaging")
-            try {
-                IntArray(bmp.width * bmp.height).also {
-                    bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                }
-            } finally {
-                bmp.recycle()
-            }
-        }
-    }
-
     /**
      * A single JPEG frame destined for a JPEG file is written through untouched — decoding and
      * re-encoding it would only add a generation of compression loss.
      */
-    private fun encodeSingle(frame: CapturedFrame, format: OutputFormat): ByteArray = when {
-        frame is CapturedFrame.Jpeg && format == OutputFormat.JPEG -> frame.bytes
-        frame is CapturedFrame.Pixels -> encodePixels(frame.pixels, frame.width, frame.height, format)
-        frame is CapturedFrame.Jpeg -> {
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)
-                ?: error("Failed to decode captured JPEG")
-            try {
-                val px = IntArray(bmp.width * bmp.height)
-                bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                encodePixels(px, bmp.width, bmp.height, format)
-            } finally {
-                bmp.recycle()
-            }
-        }
-        else -> error("Unreachable")
+    private fun encodeSingle(frame: CapturedFrame, format: OutputFormat): ByteArray {
+        if (frame is CapturedFrame.Jpeg && format == OutputFormat.JPEG) return frame.bytes
+        val full = framePixels(frame)
+        return encodePixels(full.pixels, full.width, full.height, format)
     }
 
     fun shutdown() {
