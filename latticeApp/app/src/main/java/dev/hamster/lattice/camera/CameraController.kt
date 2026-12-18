@@ -355,7 +355,7 @@ class CameraController(private val cameraManager: CameraManager) {
         // requested nanosecond value even once fully settled — allow a small relative tolerance
         // (with an absolute floor for very short exposures) instead of exact equality.
         val expTolerance = (exposureNs / 200).coerceAtLeast(1_000L)
-        return actualIso == iso &&
+        return isoMatches(actualIso, iso) &&
             actualExp != null && abs(actualExp - exposureNs) <= expTolerance &&
             actualFocus != null && abs(actualFocus - focus) < 0.01f &&
             (lensState == null || lensState == CameraMetadata.LENS_STATE_STATIONARY) &&

@@ -257,9 +257,11 @@ exactly as it was — see §2 of [WHITE_BALANCE_PLAN.md](plans/WHITE_BALANCE_PLA
 at 2 000 K, ~10⁹ at 1 700 K), so everything below ~2 850 K clamped to the same value. The
 Helland/Bartlett fit stays bounded at 12.8× and strictly monotonic.
 
-**Exposure settling uses a relative tolerance.** Sensors quantize exposure to a line-time step, so
-exact equality reported 12 of 90 frames as unsettled. Tolerance is `exposure/200` with an absolute
-floor.
+**Exposure and ISO settling use relative tolerances.** Sensors quantize exposure to a line-time
+step, so exact equality reported 12 of 90 frames as unsettled. Tolerance is `exposure/200` with an
+absolute floor. ISO is quantized too: an SM-S938U reports 1592 for 1600, and exact equality marked
+92 % of its frames unsettled and discarded eight extra frames on each. Tolerance is 1 %. Sessions
+captured before this fix carry those false `settled: false` flags.
 
 **Downscale factors are derived from the frame size**, not hard-coded: only factors dividing both
 dimensions exactly are offered, so a downscale never crops sensor rows.
@@ -276,7 +278,7 @@ constant line count.
 
 ## Testing
 
-45 JVM unit tests, no instrumentation required:
+48 JVM unit tests, no instrumentation required:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -285,6 +287,7 @@ constant line count.
 | Suite | Covers |
 |---|---|
 | `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures` |
+| `SettleToleranceTest` | ISO rounding measured on device is accepted; the previous sweep value is not |
 | `WhiteBalanceTest` | Mired conversion, uniform-in-mired spacing, gain monotonicity and bounds, the AUTO single-null invariant |
 
 **Tests must stay free of Android types.** `android.util.Range` and friends stub out to a throwing

@@ -36,6 +36,7 @@ import dev.hamster.lattice.camera.CameraCapabilitiesReader
 import dev.hamster.lattice.camera.HandlerExecutor
 import dev.hamster.lattice.camera.boxDownscale
 import dev.hamster.lattice.camera.encodePixels
+import dev.hamster.lattice.camera.isoMatches
 import dev.hamster.lattice.camera.yuv420ToArgb
 import dev.hamster.lattice.model.OutputFormat
 import org.json.JSONArray
@@ -459,7 +460,7 @@ class RawCalibrationCaptureTest {
         val actualFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
         val lensState = result.get(CaptureResult.LENS_STATE)
         val tol = (m.exposureNs / 200).coerceAtLeast(1_000L)
-        return actualIso == m.iso &&
+        return isoMatches(actualIso, m.iso) &&
             actualExp != null && abs(actualExp - m.exposureNs) <= tol &&
             actualFocus != null && abs(actualFocus - m.focus) < 0.01f &&
             (lensState == null || lensState == CameraMetadata.LENS_STATE_STATIONARY)
