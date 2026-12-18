@@ -92,7 +92,7 @@ debug certificate, so it installs immediately with no setup:
 
 ```bash
 ./gradlew :app:assembleDebug
-cp app/build/outputs/apk/debug/app-debug.apk dist/Lattice-1.1-debug.apk
+cp app/build/outputs/apk/debug/app-debug.apk dist/Lattice-1.2-debug.apk
 ```
 
 `dist/` is gitignored. The APK is ~29 MB and needs no signing work at all.
@@ -121,7 +121,7 @@ unsigned rather than failing, so a clone with no keystore still builds.
 
 ```bash
 ./gradlew :app:assembleRelease
-cp app/build/outputs/apk/release/app-release.apk dist/Lattice-1.1.apk
+cp app/build/outputs/apk/release/app-release.apk dist/Lattice-1.2.apk
 ```
 
 **Bump `versionCode` before every build you hand out.** Android refuses to install an update whose
