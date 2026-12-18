@@ -18,7 +18,13 @@ enum class OutputFormat(
     val extension: String,
     /** The ImageReader format frames must be captured in to produce this output. */
     val readerFormat: Int,
+    /**
+     * Space to allow for one full-resolution 12 MP frame, in MB. Deliberately above the typical
+     * size, because running out mid-sweep costs more than being told early: measured averages are
+     * about 13 MB for PNG and 6.5 MB for JPEG, and noisy or detailed scenes run larger.
+     */
+    val budgetMbPerFrame: Int,
 ) {
-    JPEG("JPEG", "jpg", ImageFormat.JPEG),
-    PNG("PNG", "png", ImageFormat.YUV_420_888),
+    JPEG("JPEG", "jpg", ImageFormat.JPEG, budgetMbPerFrame = 10),
+    PNG("PNG", "png", ImageFormat.YUV_420_888, budgetMbPerFrame = 30),
 }

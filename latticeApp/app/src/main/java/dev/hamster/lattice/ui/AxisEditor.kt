@@ -668,7 +668,7 @@ fun FormatEditor(
                         color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        if (format == OutputFormat.JPEG) "~5 MB/frame" else "~30 MB/frame",
+                        "up to ~${format.budgetMbPerFrame} MB/frame",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

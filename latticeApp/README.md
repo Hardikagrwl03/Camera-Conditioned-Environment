@@ -284,7 +284,7 @@ constant line count.
 
 ## Testing
 
-48 JVM unit tests, no instrumentation required:
+51 JVM unit tests, no instrumentation required:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -292,7 +292,7 @@ constant line count.
 
 | Suite | Covers |
 |---|---|
-| `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures` |
+| `SweepConfigTest` | Geometric series, downscale factor derivation, focus band generation and clamping, shutter ms/ns round-trip, `totalCaptures`, storage estimate |
 | `SettleToleranceTest` | ISO rounding measured on device is accepted; the previous sweep value is not |
 | `WhiteBalanceTest` | Mired conversion, uniform-in-mired spacing, gain monotonicity and bounds, the AUTO single-null invariant |
 

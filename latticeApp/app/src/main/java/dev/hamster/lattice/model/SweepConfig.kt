@@ -114,4 +114,13 @@ data class SweepConfig(
     val totalCaptures: Int
         get() = isoValues.size * exposureValuesNs.size * focusValues.size * whiteBalanceValues.size
     val totalFrames: Int get() = totalCaptures * framesToAverage
+
+    /**
+     * Space to allow for the whole sweep. The one estimate behind both the figure the Format editor
+     * shows and the check that refuses to start, so the two cannot disagree. Counts captures rather
+     * than frames, since averaging still writes one file, and shrinks with the square of
+     * [downscale], as the pixel count does.
+     */
+    val estimatedBytes: Long
+        get() = totalCaptures * (outputFormat.budgetMbPerFrame * 1024L * 1024L) / (downscale.toLong() * downscale)
 }

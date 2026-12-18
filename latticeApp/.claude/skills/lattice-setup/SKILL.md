@@ -78,9 +78,9 @@ This bites whenever you switch between `installDebug` and a hand-installed `dist
 **`INSTALL_FAILED_VERSION_DOWNGRADE`.** The installed build has a higher `versionCode`. Either bump
 it in `app/build.gradle.kts` or uninstall first.
 
-**The app starts but capture refuses with a space warning.** The pre-flight check estimates ~5 MB
-per JPEG and ~30 MB per PNG frame. Shrink an axis to a single value (switch it to List, type one
-number) or free space.
+**The app starts but capture refuses with a space warning.** The pre-flight check allows 10 MB
+per JPEG and 30 MB per PNG frame, divided by the square of Scale. Raise Scale, shrink an axis to a
+single value (switch it to List, type one number) or free space.
 
 **Capture runs but nothing appears in `/sdcard/Lattice`.** All-files access is not actually granted.
 Check with `adb shell appops get --uid dev.hamster.lattice MANAGE_EXTERNAL_STORAGE`.

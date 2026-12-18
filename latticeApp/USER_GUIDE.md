@@ -287,8 +287,10 @@ preview settle on your scene first.
 with a fingerprint of the sensor's ranges, so it will not be restored onto different hardware where
 the values would be meaningless.
 
-**Estimates are approximations.** The frames and duration in the pill assume ~5 MB per JPEG and
-~30 MB per PNG, divided by the square of the scale factor. Real sizes vary with scene content.
+**Estimates are approximations.** The size shown under Format, which is also what Lattice checks
+against free space before it starts, allows 10 MB per JPEG and 30 MB per PNG, divided by the square
+of the scale factor. That is deliberately more than most scenes need, so a sweep usually ends up
+smaller.
 
 **Sessions are never overwritten.** Each is named by the second it started.
 

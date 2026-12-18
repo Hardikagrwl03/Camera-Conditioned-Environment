@@ -185,11 +185,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = state.copy(warning = "Configuration produces zero captures.")
             return
         }
-        if (!storage.hasEnoughSpace(config.totalCaptures, config.outputFormat)) {
+        if (!storage.hasEnoughSpace(config)) {
             _uiState.value = UiState.Error(
                 "Not enough free space for ${config.totalCaptures} ${config.outputFormat.label} captures " +
-                    "(~${storage.estimatedBytesNeeded(config.totalCaptures, config.outputFormat) / (1024 * 1024)} MB). " +
-                    "Free up space or switch format.",
+                    "(~${estimatedSweepMb(config)} MB). " +
+                    "Free up space, raise Scale or switch format.",
             )
             return
         }
